@@ -1,5 +1,6 @@
 package com.patreondl.app.ui
 
+import android.net.Uri
 import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -17,7 +18,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
@@ -57,14 +57,16 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import com.patreondl.app.api.AssetKind
-import com.patreondl.app.api.RemoteAsset
 import com.patreondl.app.graph
+import com.patreondl.app.media.ThumbKeyer
 
 /** Un média par écran, avec défilement vertical. La suite se charge en approchant de la fin. */
 @kotlin.OptIn(ExperimentalFoundationApi::class)
@@ -77,6 +79,7 @@ fun MediaViewer(
     onLoadMore: () -> Unit,
     onToggle: (GalleryItem) -> Unit,
     onDownloadSelection: () -> Unit,
+    onOpenArchive: (GalleryItem) -> Unit,
 ) {
     val pager = rememberPagerState(initialPage = startIndex) { ui.items.size }
     var zoomed by remember { mutableStateOf(false) }
@@ -101,7 +104,7 @@ fun MediaViewer(
             modifier = Modifier.fillMaxSize(),
         ) { page ->
             val item = ui.items.getOrNull(page) ?: return@VerticalPager
-            MediaPage(item.media.asset, isCurrent = page == pager.settledPage, pager, onZoomChange = { zoomed = it })
+            MediaPage(item, isCurrent = page == pager.settledPage, onOpenArchive, onZoomChange = { zoomed = it })
         }
         ui.items.getOrNull(pager.currentPage)?.let { item ->
             ViewerOverlay(item, ui, pager.currentPage, onBack, onToggle, onDownloadSelection)
@@ -173,27 +176,28 @@ private fun ViewerOverlay(
     }
 }
 
-@kotlin.OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MediaPage(asset: RemoteAsset, isCurrent: Boolean, pager: PagerState, onZoomChange: (Boolean) -> Unit) {
+private fun MediaPage(item: GalleryItem, isCurrent: Boolean, onOpenArchive: (GalleryItem) -> Unit, onZoomChange: (Boolean) -> Unit) {
+    val asset = item.media.asset
     when {
-        asset.kind == AssetKind.IMAGE -> ZoomableImage(asset, isCurrent, onZoomChange)
+        item.isArchive -> ArchivePage(item, onOpenArchive)
+        asset.kind == AssetKind.IMAGE -> ZoomableImage(item, isCurrent, onZoomChange)
         asset.kind.isPlayable -> if (isCurrent) {
-            MediaPlayer(asset)
+            MediaPlayer(item)
         } else {
             AsyncImage(
-                model = asset.thumbnailUrl,
+                model = item.thumb,
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize(),
             )
         }
-        else -> FilePage(asset)
+        else -> Message("Aperçu indisponible pour ce fichier.", item.name)
     }
 }
 
 @Composable
-private fun ZoomableImage(asset: RemoteAsset, isCurrent: Boolean, onZoomChange: (Boolean) -> Unit) {
+private fun ZoomableImage(item: GalleryItem, isCurrent: Boolean, onZoomChange: (Boolean) -> Unit) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
 
@@ -213,9 +217,24 @@ private fun ZoomableImage(asset: RemoteAsset, isCurrent: Boolean, onZoomChange: 
         offset = if (scale > 1f) offset + panChange else Offset.Zero
         onZoomChange(scale > 1f)
     }
+    val context = LocalContext.current
+    val local = remember(item.localPath) { item.localPath?.let(context.graph.local::uri) }
+    var localFailed by remember(local) { mutableStateOf(false) }
+    val remote = item.media.asset.previewUrl.ifEmpty { null }
+    val useLocal = local != null && !localFailed
+    val request = remember(item.id, useLocal, remote) {
+        // Clés stables : l'adresse signée change à chaque visite, pas l'image.
+        ImageRequest.Builder(context)
+            .data(if (useLocal) local else remote)
+            .memoryCacheKey("full:$useLocal:${item.id}")
+            .diskCacheKey("full:${item.id}")
+            .placeholderMemoryCacheKey(item.thumb?.let(ThumbKeyer::memoryKey))
+            .build()
+    }
     AsyncImage(
-        model = asset.previewUrl,
-        contentDescription = asset.name,
+        model = request,
+        onError = { if (useLocal) localFailed = true },
+        contentDescription = item.name,
         contentScale = ContentScale.Fit,
         modifier = Modifier.fillMaxSize()
             .pointerInput(Unit) {
@@ -241,18 +260,22 @@ private fun ZoomableImage(asset: RemoteAsset, isCurrent: Boolean, onZoomChange: 
 /** Un seul lecteur vit à la fois : il est créé pour la page affichée et libéré dès qu'on la quitte. */
 @OptIn(UnstableApi::class)
 @Composable
-private fun MediaPlayer(asset: RemoteAsset) {
+private fun MediaPlayer(media: GalleryItem) {
+    val asset = media.media.asset
     val context = LocalContext.current
-    var failed by remember(asset.url) { mutableStateOf(false) }
-    val player = remember(asset.url) {
+    // Figée à l'ouverture : la fin d'un téléchargement ne doit pas couper la lecture en cours.
+    val local = remember(media.id) { media.localPath?.let(context.graph.local::uri) }
+    var useLocal by remember(media.id) { mutableStateOf(local != null) }
+    var failed by remember(media.id) { mutableStateOf(false) }
+    val player = remember(media.id, useLocal) {
         val http = context.graph.http
         val dataSource = OkHttpDataSource.Factory(http.client)
             .setDefaultRequestProperties(mapOf("Referer" to http.base.toString()))
-        val item = MediaItem.Builder().setUri(asset.url).apply {
-            if (asset.kind == AssetKind.VIDEO_HLS) setMimeType(MimeTypes.APPLICATION_M3U8)
+        val item = MediaItem.Builder().setUri(if (useLocal) local else Uri.parse(asset.url)).apply {
+            if (!useLocal && asset.kind == AssetKind.VIDEO_HLS) setMimeType(MimeTypes.APPLICATION_M3U8)
         }.build()
         ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(dataSource))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(DefaultDataSource.Factory(context, dataSource)))
             .build()
             .apply {
                 setMediaItem(item)
@@ -264,7 +287,7 @@ private fun MediaPlayer(asset: RemoteAsset) {
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                failed = true
+                if (useLocal && asset.url.isNotEmpty()) useLocal = false else failed = true
             }
         }
         player.addListener(listener)
@@ -274,7 +297,7 @@ private fun MediaPlayer(asset: RemoteAsset) {
     if (failed) {
         Message(
             if (asset.kind == AssetKind.AUDIO) "Cet audio ne peut pas être lu ici." else "Cette vidéo ne peut pas être lue ici.",
-            asset.name,
+            media.name,
         )
     } else {
         Box(Modifier.fillMaxSize()) {
@@ -283,6 +306,7 @@ private fun MediaPlayer(asset: RemoteAsset) {
             }
             AndroidView(
                 modifier = Modifier.fillMaxSize().padding(vertical = 84.dp),
+                update = { it.player = player },
                 factory = { viewContext ->
                     PlayerView(viewContext).apply {
                         layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -303,7 +327,7 @@ private fun MediaPlayer(asset: RemoteAsset) {
             )
             if (asset.kind == AssetKind.AUDIO) {
                 Text(
-                    asset.name ?: "Audio",
+                    media.name ?: "Audio",
                     style = MaterialTheme.typography.titleMedium,
                     color = Color.White,
                     textAlign = TextAlign.Center,
@@ -315,14 +339,30 @@ private fun MediaPlayer(asset: RemoteAsset) {
 }
 
 @Composable
-private fun FilePage(asset: RemoteAsset) {
-    Message("Aperçu indisponible pour ce fichier.", asset.name)
+private fun ArchivePage(item: GalleryItem, onOpen: (GalleryItem) -> Unit) {
+    val count = item.contents?.size
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        Message(
+            when {
+                !item.saved -> "Télécharge l'archive pour voir son contenu."
+                count == null -> "Archive pas encore extraite."
+                else -> "$count ${if (count > 1) "fichiers" else "fichier"}"
+            },
+            item.name,
+            Modifier.fillMaxWidth(),
+        )
+        if (item.saved) {
+            Button(onClick = { onOpen(item) }, shape = Square, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(if (count == null) "Extraire" else "Ouvrir le dossier", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+    }
 }
 
 @Composable
-private fun Message(text: String, name: String?) {
+private fun Message(text: String, name: String?, modifier: Modifier = Modifier.fillMaxSize()) {
     Column(
-        Modifier.fillMaxSize().padding(24.dp),
+        modifier.padding(24.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

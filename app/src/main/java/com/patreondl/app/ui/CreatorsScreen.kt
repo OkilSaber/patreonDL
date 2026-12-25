@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,6 +50,9 @@ import com.patreondl.app.data.QueueEntity
 import com.patreondl.app.data.QueueStatus
 import com.patreondl.app.data.displayName
 import com.patreondl.app.download.percent
+import com.patreondl.app.update.Release
+import com.patreondl.app.update.UpdateState
+import java.io.File
 
 val Square = RoundedCornerShape(0.dp)
 
@@ -63,10 +67,14 @@ fun CreatorsScreen(
     onOpenQueue: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenGallery: (CreatorEntity) -> Unit,
+    update: UpdateState,
+    onDownloadUpdate: (Release) -> Unit,
+    onInstallUpdate: (File) -> Unit,
 ) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         LazyColumn(Modifier.weight(1f)) {
             item { Hero(ui, refresh, onRefresh, onDownload, onOpenSettings) }
+            updateNotice(update, onDownloadUpdate, onInstallUpdate)
             if (!hasFolder) {
                 item {
                     Notice("Choisis où ranger tes fichiers.", "Choisir", onPickFolder)
@@ -100,6 +108,22 @@ fun CreatorsScreen(
         } else {
             Spacer(Modifier.navigationBarsPadding())
         }
+    }
+}
+
+private fun LazyListScope.updateNotice(update: UpdateState, onDownload: (Release) -> Unit, onInstall: (File) -> Unit) {
+    when (update) {
+        is UpdateState.Available -> item {
+            Notice("La version ${update.release.version} est disponible.", "Télécharger") { onDownload(update.release) }
+        }
+        is UpdateState.Downloading -> item {
+            Notice("Téléchargement de la version ${update.release.version}" + (update.percent?.let { " · $it %" } ?: ""), null) {}
+        }
+        is UpdateState.Ready -> item {
+            Notice("La version ${update.release.version} est prête.", "Installer") { onInstall(update.file) }
+        }
+        is UpdateState.Failed -> update.release?.let { release -> item { Notice(update.message, "Réessayer") { onDownload(release) } } }
+        else -> Unit
     }
 }
 
@@ -224,14 +248,14 @@ private fun CreatorRow(
 }
 
 @Composable
-private fun Notice(text: String, action: String, onAction: () -> Unit) {
+fun Notice(text: String, action: String?, onAction: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).heightIn(min = 60.dp).padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(8.dp))
-        OutlinedButton(
+        if (action != null) OutlinedButton(
             onClick = onAction,
             shape = Square,
             border = BorderStroke(1.dp, LocalDockColors.current.muted),

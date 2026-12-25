@@ -22,8 +22,8 @@ class PatreonApi(private val http: PatreonHttp) {
         if (error.code == 403) false else throw error
     }
 
-    suspend fun posts(campaignId: String, next: String? = null): Page<PatreonPost> {
-        val url = next?.let(::sameSiteUrl) ?: postsUrl(campaignId).toString()
+    suspend fun posts(campaignId: String, next: String? = null, sort: String = "-published_at"): Page<PatreonPost> {
+        val url = next?.let(::sameSiteUrl) ?: postsUrl(campaignId, sort).toString()
         return PatreonParser.posts(JsonApiDocument(http.getJson(url)))
     }
 
@@ -42,7 +42,7 @@ class PatreonApi(private val http: PatreonHttp) {
         .addQueryParameter("json-api-use-default-includes", "false")
         .build()
 
-    private fun postsUrl(campaignId: String): HttpUrl = api("/api/posts")
+    private fun postsUrl(campaignId: String, sort: String): HttpUrl = api("/api/posts")
         .addQueryParameter(
             "include",
             "campaign,access_rules,attachments,attachments_media,audio,images,media,poll.choices,user,user_defined_tags",
@@ -56,7 +56,7 @@ class PatreonApi(private val http: PatreonHttp) {
         .addQueryParameter("filter[campaign_id]", campaignId)
         .addQueryParameter("filter[contains_exclusive_posts]", "true")
         .addQueryParameter("filter[is_draft]", "false")
-        .addQueryParameter("sort", "-published_at")
+        .addQueryParameter("sort", sort)
         .build()
 
     private fun productsUrl(campaignId: String): HttpUrl = api("/api/campaigns/$campaignId/products")

@@ -31,7 +31,10 @@ interface DownloadLedger {
     suspend fun isComplete(itemId: String): Boolean
     suspend fun markComplete(campaignId: String, itemId: String)
     suspend fun savedFile(itemId: String, key: String): String?
-    suspend fun saveFile(itemId: String, key: String, path: String)
+    /** [path] est relatif au dossier du post, [folder] à la racine choisie. */
+    suspend fun saveFile(itemId: String, key: String, path: String, folder: String)
+    suspend fun isExtracted(itemId: String, key: String): Boolean
+    suspend fun saveArchive(itemId: String, key: String, paths: List<String>)
     suspend fun cursor(campaignId: String): String?
     suspend fun saveCursor(campaignId: String, next: String?)
     suspend fun begin(campaignId: String)
@@ -69,11 +72,13 @@ class CreatorDownloader(
     private val root: OutputDir,
     private val hls: HlsConverter,
     private val tempDir: File,
+    private val keepArchives: Boolean = true,
     private val concurrency: Int = 3,
 ) {
     /** Lève [RunInterrupted] si l'entrée n'est plus active (pause, retrait de la file). */
     suspend fun run(campaignId: String, creatorName: String) {
-        val creatorDir = root.child(FileNames.sanitize(creatorName, "Créateur $campaignId"))
+        val creatorFolder = FileNames.sanitize(creatorName, "Créateur $campaignId")
+        val creatorDir = root.child(creatorFolder)
         var next = ledger.cursor(campaignId)
         if (next == null) ledger.begin(campaignId) else ledger.rewindToCursor(campaignId)
         val postsDir by lazy { creatorDir.child("posts") }
@@ -82,13 +87,13 @@ class CreatorDownloader(
             page.total?.let { ledger.setTotal(campaignId, it) }
             page.items.forEach { post ->
                 checkActive(campaignId)
-                processPost(campaignId, post, postsDir)
+                processPost(campaignId, post, postsDir, "$creatorFolder/posts")
                 ledger.count(campaignId, posts = 1)
             }
             next = page.next
             ledger.saveCursor(campaignId, next)
         } while (next != null)
-        downloadShop(campaignId, creatorDir)
+        downloadShop(campaignId, creatorDir, creatorFolder)
         val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
         creatorDir.writeText(
             "rapport.txt",
@@ -98,12 +103,14 @@ class CreatorDownloader(
 
     /** Télécharge les médias choisis dans la galerie, rangés comme un téléchargement complet. */
     suspend fun runSelection(entryId: String, creatorName: String, items: List<SelectedMedia>) {
-        val postsDir = root.child(FileNames.sanitize(creatorName, "Créateur")).child("posts")
+        val creatorFolder = FileNames.sanitize(creatorName, "Créateur")
+        val postsDir = root.child(creatorFolder).child("posts")
         items.groupBy { it.postId }.values.forEach { media ->
             checkActive(entryId)
             val first = media.first()
-            val dir = postsDir.child(FileNames.postFolder(first.postTitle, first.publishedAt, first.postId))
-            downloadAssets(entryId, first.postId, first.postTitle, media.map { it.asset }, dir) { asset ->
+            val folder = FileNames.postFolder(first.postTitle, first.publishedAt, first.postId)
+            val location = "$creatorFolder/posts/$folder"
+            downloadAssets(entryId, first.postId, first.postTitle, media.map { it.asset }, postsDir.child(folder), location) { asset ->
                 ledger.finishSelected(entryId, first.postId, asset.key)
             }
         }
@@ -113,27 +120,28 @@ class CreatorDownloader(
         if (!ledger.isActive(campaignId)) throw RunInterrupted()
     }
 
-    private suspend fun processPost(campaignId: String, post: PatreonPost, postsDir: OutputDir) {
+    private suspend fun processPost(campaignId: String, post: PatreonPost, postsDir: OutputDir, postsFolder: String) {
         if (ledger.isComplete(post.id)) return
         if (!post.canView) {
             ledger.count(campaignId, skipped = 1)
             ledger.addIssue(campaignId, "Verrouillé pour ton palier : ${post.title}")
             return
         }
-        val dir = postsDir.child(FileNames.postFolder(post.title, post.publishedAt, post.id))
-        val complete = downloadAssets(campaignId, post.id, post.title, post.assets, dir)
+        val folder = FileNames.postFolder(post.title, post.publishedAt, post.id)
+        val dir = postsDir.child(folder)
+        val complete = downloadAssets(campaignId, post.id, post.title, post.assets, dir, "$postsFolder/$folder")
         if (post.links.isNotEmpty()) write(dir, "links.txt", post.links.joinToString("\n", postfix = "\n"))
         if (complete) ledger.markComplete(campaignId, post.id)
     }
 
-    private suspend fun downloadShop(campaignId: String, creatorDir: OutputDir) {
+    private suspend fun downloadShop(campaignId: String, creatorDir: OutputDir, creatorFolder: String) {
         var next: String? = null
         try {
             do {
                 val page = api.products(campaignId, next)
                 page.items.filter { it.accessible }.forEach { product ->
                     checkActive(campaignId)
-                    processProduct(campaignId, product, creatorDir)
+                    processProduct(campaignId, product, creatorDir, creatorFolder)
                 }
                 next = page.next
             } while (next != null)
@@ -143,11 +151,13 @@ class CreatorDownloader(
         }
     }
 
-    private suspend fun processProduct(campaignId: String, product: ShopProduct, creatorDir: OutputDir) {
+    private suspend fun processProduct(campaignId: String, product: ShopProduct, creatorDir: OutputDir, creatorFolder: String) {
         val itemId = "product:${product.id}"
         if (ledger.isComplete(itemId)) return
-        val dir = creatorDir.child("shop").child(FileNames.postFolder(product.name, null, product.id))
-        if (downloadAssets(campaignId, itemId, product.name, product.assets, dir)) ledger.markComplete(campaignId, itemId)
+        val folder = FileNames.postFolder(product.name, null, product.id)
+        val dir = creatorDir.child("shop").child(folder)
+        val location = "$creatorFolder/shop/$folder"
+        if (downloadAssets(campaignId, itemId, product.name, product.assets, dir, location)) ledger.markComplete(campaignId, itemId)
     }
 
     private suspend fun downloadAssets(
@@ -156,6 +166,7 @@ class CreatorDownloader(
         title: String,
         assets: List<RemoteAsset>,
         dir: OutputDir,
+        location: String,
         afterEach: suspend (RemoteAsset) -> Unit = {},
     ): Boolean = coroutineScope {
         val permits = Semaphore(concurrency)
@@ -164,7 +175,7 @@ class CreatorDownloader(
         val results = assets.map { asset ->
             async {
                 permits.withPermit {
-                    downloadAsset(campaignId, itemId, title, asset, dir) { wanted, target ->
+                    downloadAsset(campaignId, itemId, title, asset, dir, location) { wanted, target ->
                         names.withLock {
                             FileNames.unique(wanted) { "${asset.kind.folder}/$it" in reserved || target.exists(it) }
                                 .also { reserved += "${asset.kind.folder}/$it" }
@@ -184,9 +195,14 @@ class CreatorDownloader(
         title: String,
         asset: RemoteAsset,
         itemDir: OutputDir,
+        location: String,
         allocate: suspend (String, OutputDir) -> String,
     ): AssetResult {
-        if (ledger.savedFile(itemId, asset.key) != null) return AssetResult()
+        ledger.savedFile(itemId, asset.key)?.let { path ->
+            // Interrompu entre l'enregistrement du ZIP et la fin de son extraction.
+            extractIfArchive(campaignId, itemId, title, asset, itemDir, path)
+            return AssetResult()
+        }
         checkActive(campaignId)
         val folder = asset.kind.folder
         return try {
@@ -200,8 +216,9 @@ class CreatorDownloader(
                 saveFile(asset, itemDir.child(folder), allocate)
             }
             val path = "$folder/$name"
-            ledger.saveFile(itemId, asset.key, path)
+            ledger.saveFile(itemId, asset.key, path, location)
             ledger.count(campaignId, files = 1)
+            extractIfArchive(campaignId, itemId, title, asset, itemDir, path)
             AssetResult()
         } catch (error: HttpStatusException) {
             ledger.count(campaignId, failed = 1)
@@ -211,6 +228,25 @@ class CreatorDownloader(
             ledger.count(campaignId, failed = 1)
             ledger.addIssue(campaignId, "Vidéo non convertie : $title (${error.message})")
             AssetResult(failed = true)
+        }
+    }
+
+    /** Une archive illisible reste enregistrée telle quelle : ce n'est pas un échec de téléchargement. */
+    private suspend fun extractIfArchive(
+        campaignId: String,
+        itemId: String,
+        title: String,
+        asset: RemoteAsset,
+        itemDir: OutputDir,
+        path: String,
+    ) {
+        if (!ArchiveExtractor.isArchive(path) || ledger.isExtracted(itemId, asset.key)) return
+        try {
+            val paths = ArchiveExtractor.extract(itemDir, path) { checkActive(campaignId) }
+            ledger.saveArchive(itemId, asset.key, paths)
+            if (!keepArchives) itemDir.child(path.substringBeforeLast('/')).delete(path.substringAfterLast('/'))
+        } catch (error: ArchiveException) {
+            ledger.addIssue(campaignId, "Archive non extraite : $title (${error.message})")
         }
     }
 

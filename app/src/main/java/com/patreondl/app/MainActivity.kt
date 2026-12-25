@@ -26,6 +26,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.patreondl.app.auth.LoginScreen
@@ -66,11 +68,17 @@ private fun App(viewModel: MainViewModel) {
     var previous by rememberSaveable { mutableStateOf(Screen.CREATORS) }
     var galleryCampaign by rememberSaveable { mutableStateOf<String?>(null) }
     var viewerIndex by rememberSaveable { mutableIntStateOf(0) }
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val update by viewModel.update.collectAsStateWithLifecycle()
+    val cacheBytes by viewModel.cacheBytes.collectAsStateWithLifecycle()
     // Hors de l'écran de grille : elle quitte la composition pendant que le lecteur est ouvert.
-    val galleryGrid = rememberSaveable(galleryCampaign, saver = LazyGridState.Saver) { LazyGridState() }
+    val galleryGrid = rememberSaveable(galleryCampaign, settings.sort, saver = LazyGridState.Saver) { LazyGridState() }
     var scrollToViewed by remember { mutableStateOf<Int?>(null) }
     val galleryViewModel: GalleryViewModel = viewModel()
     val gallery by galleryViewModel.ui.collectAsStateWithLifecycle()
+    // Une grille à part pour chaque archive ouverte : celle du créateur garde ainsi sa position.
+    val folderGrid = rememberSaveable(gallery.folder?.id, saver = LazyGridState.Saver) { LazyGridState() }
+    val currentGrid = if (gallery.folder != null) folderGrid else galleryGrid
     val galleryCreator = galleryCampaign?.let { id -> ui.all.firstOrNull { it.campaignId == id } }
 
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -97,6 +105,8 @@ private fun App(viewModel: MainViewModel) {
         Unit
     }
 
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { viewModel.checkUpdatesAutomatically() }
+
     when (val state = session) {
         SessionState.Loading -> Box(Modifier.fillMaxSize().background(Cobalt))
         is SessionState.LoggedOut -> {
@@ -110,6 +120,10 @@ private fun App(viewModel: MainViewModel) {
                     screen == Screen.QUEUE -> previous
                     gallery.selecting && screen == Screen.GALLERY -> {
                         galleryViewModel.clearSelection()
+                        Screen.GALLERY
+                    }
+                    gallery.folder != null && screen == Screen.GALLERY -> {
+                        galleryViewModel.closeFolder()
                         Screen.GALLERY
                     }
                     else -> Screen.CREATORS
@@ -130,9 +144,12 @@ private fun App(viewModel: MainViewModel) {
                     onOpenSettings = { screen = Screen.SETTINGS },
                     onOpenGallery = { creator ->
                         galleryCampaign = creator.campaignId
-                        galleryViewModel.open(creator.campaignId)
+                        galleryViewModel.open(creator.campaignId, creator.name)
                         screen = Screen.GALLERY
                     },
+                    update = update,
+                    onDownloadUpdate = viewModel::downloadUpdate,
+                    onInstallUpdate = viewModel::installUpdate,
                 )
                 Screen.QUEUE -> QueueScreen(
                     ui = ui,
@@ -145,24 +162,32 @@ private fun App(viewModel: MainViewModel) {
                 Screen.GALLERY -> {
                     val creator = galleryCreator
                     if (creator != null) {
-                        LaunchedEffect(creator.campaignId) { galleryViewModel.open(creator.campaignId) }
+                        // Après une fermeture de l'app par Android, l'écran revient mais pas la liste.
+                        LaunchedEffect(creator.campaignId) { galleryViewModel.restore(creator.campaignId, creator.name) }
                         LaunchedEffect(scrollToViewed) {
                             val index = scrollToViewed ?: return@LaunchedEffect
-                            val visible = snapshotFlow { galleryGrid.layoutInfo.visibleItemsInfo }.first { it.isNotEmpty() }
-                            if (visible.none { it.index == index }) galleryGrid.scrollToItem(index)
+                            val visible = snapshotFlow { currentGrid.layoutInfo.visibleItemsInfo }.first { it.isNotEmpty() }
+                            if (visible.none { it.index == index }) currentGrid.scrollToItem(index)
                             scrollToViewed = null
                         }
                         GalleryScreen(
                             creator = creator,
                             ui = gallery,
-                            grid = galleryGrid,
+                            grid = currentGrid,
                             active = ui.active,
-                            onBack = { screen = Screen.CREATORS },
+                            onBack = { if (gallery.folder != null) galleryViewModel.closeFolder() else screen = Screen.CREATORS },
                             onLoadMore = { galleryViewModel.loadMore() },
-                            onOpen = {
-                                viewerIndex = it
-                                screen = Screen.VIEWER
+                            onOpen = { index ->
+                                val item = gallery.items[index]
+                                if (item.isArchive && item.saved) {
+                                    galleryViewModel.openArchive(item)
+                                } else {
+                                    viewerIndex = index
+                                    screen = Screen.VIEWER
+                                }
                             },
+                            onSort = galleryViewModel::setSort,
+                            onDismissNotice = galleryViewModel::dismissNotice,
                             onToggle = galleryViewModel::toggle,
                             onSelectAll = galleryViewModel::selectAllLoaded,
                             onClearSelection = galleryViewModel::clearSelection,
@@ -184,12 +209,26 @@ private fun App(viewModel: MainViewModel) {
                         onLoadMore = { galleryViewModel.loadMore() },
                         onToggle = galleryViewModel::toggle,
                         onDownloadSelection = downloadSelection,
+                        onOpenArchive = { item ->
+                            scrollToViewed = null
+                            galleryViewModel.openArchive(item)
+                            screen = Screen.GALLERY
+                        },
                     )
                 } else {
                     LaunchedEffect(Unit) { screen = Screen.GALLERY }
                 }
                 Screen.SETTINGS -> SettingsScreen(
                     folder = folder,
+                    settings = settings,
+                    update = update,
+                    cacheBytes = cacheBytes,
+                    onChange = viewModel::changeSettings,
+                    onCheckUpdates = viewModel::checkUpdates,
+                    onDownloadUpdate = viewModel::downloadUpdate,
+                    onInstallUpdate = viewModel::installUpdate,
+                    onMeasureCache = viewModel::measureCache,
+                    onClearCache = viewModel::clearCache,
                     onBack = { screen = Screen.CREATORS },
                     onPickFolder = { pickFolder.launch(null) },
                     onLogout = {

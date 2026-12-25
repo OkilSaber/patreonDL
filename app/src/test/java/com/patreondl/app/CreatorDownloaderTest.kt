@@ -38,7 +38,14 @@ class FakeLedger : DownloadLedger {
     override suspend fun isComplete(itemId: String) = itemId in complete
     override suspend fun markComplete(campaignId: String, itemId: String) { complete += itemId }
     override suspend fun savedFile(itemId: String, key: String) = synchronized(files) { files[itemId to key] }
-    override suspend fun saveFile(itemId: String, key: String, path: String) { synchronized(files) { files[itemId to key] = path } }
+    override suspend fun saveFile(itemId: String, key: String, path: String, folder: String) {
+        synchronized(files) { files[itemId to key] = path }
+        synchronized(folders) { folders += folder }
+    }
+    val folders = HashSet<String>()
+    val archives = HashMap<Pair<String, String>, List<String>>()
+    override suspend fun isExtracted(itemId: String, key: String) = (itemId to key) in archives
+    override suspend fun saveArchive(itemId: String, key: String, paths: List<String>) { archives[itemId to key] = paths }
     override suspend fun cursor(campaignId: String) = cursor
     override suspend fun saveCursor(campaignId: String, next: String?) { cursor = next }
     override suspend fun begin(campaignId: String) { stats = RunStats(); issues.clear() }
@@ -107,6 +114,7 @@ class CreatorDownloaderTest {
                     path.startsWith("/api/posts?page=2") -> MockResponse().setBody(pageTwo)
                     path.startsWith("/api/posts") -> MockResponse().setBody(pageOne)
                     path == "/cdn/drm.m3u8" -> MockResponse().setBody("#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://k\"\na.ts")
+                    path == "/cdn/pack.zip" -> MockResponse().setBody(okio.Buffer().write(zipBytes()))
                     else -> MockResponse().setBody("contenu de $path")
                 }
             }
@@ -216,6 +224,40 @@ class CreatorDownloaderTest {
         assertFalse(requests.contains("/cdn/image.jpg"))
         assertTrue(requests.contains("/cdn/doc.pdf"))
         assertFalse(File(postDir, "images/image (2).jpg").exists())
+    }
+
+    private fun zipBytes(): ByteArray = java.io.ByteArrayOutputStream().also { bytes ->
+        java.util.zip.ZipOutputStream(bytes).use {
+            it.putNextEntry(java.util.zip.ZipEntry("1.png"))
+            it.write(1)
+            it.closeEntry()
+        }
+    }.toByteArray()
+
+    private fun runArchive(keep: Boolean) {
+        val http = PatreonHttp(url("/").trimEnd('/'), "test", { null }, 0, 1)
+        val media = SelectedMedia("1", "T", null, RemoteAsset(listOf("media:z"), url("/cdn/pack.zip"), "pack.zip", AssetKind.ARCHIVE))
+        val downloader = CreatorDownloader(PatreonApi(http), http, ledger, PlainDir(output), { _, _ -> }, temp.newFolder(), keep)
+        runBlocking { downloader.runSelection("c#selection", "Créateur", listOf(media)) }
+    }
+
+    @Test
+    fun zipIsExtractedAndKeptOrNot() {
+        val folder = File(output, "Créateur/posts/T (1)/attachments")
+        runArchive(keep = true)
+        assertEquals(listOf("attachments/pack/1.png"), ledger.archives["1" to "media:z"])
+        assertEquals(setOf("Créateur/posts/T (1)"), ledger.folders)
+        assertTrue(File(folder, "pack/1.png").exists())
+        assertTrue(File(folder, "pack.zip").exists())
+
+        // Extraction interrompue : elle reprend sans retélécharger le ZIP.
+        ledger.archives.clear()
+        requests.clear()
+        runArchive(keep = false)
+        assertTrue(requests.isEmpty())
+        assertEquals(listOf("attachments/pack/1.png"), ledger.archives["1" to "media:z"])
+        assertFalse(File(folder, "pack.zip").exists())
+        assertTrue(File(folder, "pack/1.png").exists())
     }
 
     @Test

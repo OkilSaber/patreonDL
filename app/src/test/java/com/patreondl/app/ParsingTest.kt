@@ -135,6 +135,30 @@ class ParsingTest {
     }
 
     @Test
+    fun zipAttachmentsAndFilesLinkedInTheTextAreFound() {
+        val post = PatreonParser.posts(
+            document(
+                """
+                {"data":[{"id":"1","attributes":{
+                   "content":"<p><a href=\"https://www.patreon.com/file?h=1&amp;m=55\"><b>pack.zip</b></a> <a href=\"https://www.patreon.com/file?h=1&amp;m=a\">pack a</a> <a href=\"https://www.patreon.com/file?h=1&amp;m=56\">Voir ici.</a> <a href=\"https://example.com/file?h=1&amp;m=57\">x.zip</a></p>"},
+                  "relationships":{"attachments_media":{"data":[{"id":"a","type":"media"},{"id":"b","type":"media"}]}}}],
+                 "included":[
+                  {"id":"a","type":"media","attributes":{"download_url":"https://cdn/1","file_name":"a.ZIP"}},
+                  {"id":"b","type":"media","attributes":{"download_url":"https://cdn/2","file_name":"b","mimetype":"application/zip"}}
+                 ]}
+                """,
+            ),
+        ).items.single()
+        assertEquals(
+            listOf("media:a" to AssetKind.ARCHIVE, "media:b" to AssetKind.ARCHIVE, "media:55" to AssetKind.ARCHIVE, "media:56" to AssetKind.ATTACHMENT),
+            post.assets.map { it.key to it.kind },
+        )
+        assertEquals("pack.zip", post.assets[2].name)
+        assertEquals("https://www.patreon.com/file?h=1&m=55", post.assets[2].url)
+        assertNull(post.assets[3].name)
+    }
+
+    @Test
     fun missingViewFlagMeansViewableAndFalseMeansLocked() {
         val page = PatreonParser.posts(
             document("""{"data":[{"id":"1","attributes":{}},{"id":"2","attributes":{"current_user_can_view":false}}]}"""),

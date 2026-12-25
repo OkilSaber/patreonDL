@@ -3,6 +3,7 @@ package com.patreondl.app.api
 enum class AssetKind(val folder: String) {
     IMAGE("images"),
     ATTACHMENT("attachments"),
+    ARCHIVE("attachments"),
     AUDIO("audio"),
     VIDEO_FILE("video"),
     VIDEO_HLS("video"),

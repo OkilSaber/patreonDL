@@ -66,7 +66,17 @@ data class SelectionItem(
 data class CompletedItem(@PrimaryKey val itemId: String, val campaignId: String)
 
 @Entity(tableName = "saved_files", primaryKeys = ["itemId", "fileKey"])
-data class SavedFileEntity(val itemId: String, val fileKey: String, val path: String)
+data class SavedFileEntity(
+    val itemId: String,
+    val fileKey: String,
+    val path: String,
+    /** Dossier du post depuis la racine choisie ; absent des téléchargements d'avant la version 0.3. */
+    val folder: String? = null,
+)
+
+/** Fichier extrait d'une archive ; [path] est relatif au dossier du post. */
+@Entity(tableName = "archive_entries", primaryKeys = ["itemId", "archiveKey", "path"])
+data class ArchiveEntryEntity(val itemId: String, val archiveKey: String, val path: String, val position: Int)
 
 @Entity(tableName = "issues")
 data class IssueEntity(
@@ -152,8 +162,26 @@ interface AppDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun markComplete(item: CompletedItem)
 
-    @Query("SELECT itemId || '/' || fileKey FROM saved_files")
-    fun savedFileIds(): Flow<List<String>>
+    @Query("SELECT * FROM saved_files")
+    fun savedFiles(): Flow<List<SavedFileEntity>>
+
+    @Query("SELECT * FROM saved_files WHERE itemId IN (:itemIds)")
+    suspend fun savedFilesOf(itemIds: List<String>): List<SavedFileEntity>
+
+    @Query("SELECT * FROM saved_files WHERE itemId = :itemId AND fileKey = :key")
+    suspend fun savedFile(itemId: String, key: String): SavedFileEntity?
+
+    @Query("SELECT * FROM archive_entries ORDER BY position")
+    fun archiveEntries(): Flow<List<ArchiveEntryEntity>>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM archive_entries WHERE itemId = :itemId AND archiveKey = :key)")
+    suspend fun isExtracted(itemId: String, key: String): Boolean
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun addArchiveEntries(entries: List<ArchiveEntryEntity>)
+
+    @Query("DELETE FROM archive_entries")
+    suspend fun clearArchiveEntries()
 
     @Query("SELECT path FROM saved_files WHERE itemId = :itemId AND fileKey = :key")
     suspend fun savedPath(itemId: String, key: String): String?
@@ -211,6 +239,7 @@ interface AppDao {
     suspend fun forgetDownloads() {
         clearCompleted()
         clearSavedFiles()
+        clearArchiveEntries()
         clearAllSelections()
         clearAllIssues()
         clearQueue()
@@ -225,8 +254,8 @@ interface AppDao {
 }
 
 @Database(
-    entities = [CreatorEntity::class, QueueEntity::class, CompletedItem::class, SavedFileEntity::class, IssueEntity::class, SelectionItem::class],
-    version = 2,
+    entities = [CreatorEntity::class, QueueEntity::class, CompletedItem::class, SavedFileEntity::class, IssueEntity::class, SelectionItem::class, ArchiveEntryEntity::class],
+    version = 3,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -241,6 +270,16 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
             "CREATE TABLE IF NOT EXISTS selection_items (entryId TEXT NOT NULL, postId TEXT NOT NULL, fileKey TEXT NOT NULL, " +
                 "url TEXT NOT NULL, name TEXT, kind TEXT NOT NULL, postTitle TEXT NOT NULL, publishedAt TEXT, " +
                 "PRIMARY KEY(entryId, postId, fileKey))",
+        )
+    }
+}
+
+val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE saved_files ADD COLUMN folder TEXT")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS archive_entries (itemId TEXT NOT NULL, archiveKey TEXT NOT NULL, path TEXT NOT NULL, " +
+                "position INTEGER NOT NULL, PRIMARY KEY(itemId, archiveKey, path))",
         )
     }
 }

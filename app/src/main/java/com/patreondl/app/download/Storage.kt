@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 
 /** Le dossier de destination est illisible ou plein : inutile d'insister sur les fichiers suivants. */
@@ -14,6 +15,7 @@ interface OutputDir {
     fun child(name: String): OutputDir
     fun exists(name: String): Boolean
     fun openOutput(name: String): OutputStream
+    fun openInput(name: String): InputStream
     fun rename(from: String, to: String)
     fun delete(name: String)
 }
@@ -48,6 +50,11 @@ class SafDir(private val context: Context, private val document: DocumentFile) :
             ?: throw StorageException("Impossible d'écrire le fichier $name")
     }
 
+    override fun openInput(name: String): InputStream {
+        val file = synchronized(this) { entries[name] } ?: throw IOException("Fichier introuvable : $name")
+        return context.contentResolver.openInputStream(file.uri) ?: throw IOException("Fichier illisible : $name")
+    }
+
     override fun rename(from: String, to: String) = synchronized(this) {
         val file = entries.remove(from) ?: throw StorageException("Fichier introuvable : $from")
         if (!file.renameTo(to)) throw StorageException("Impossible de renommer $from")
@@ -77,6 +84,7 @@ class PlainDir(private val directory: File) : OutputDir {
     override fun child(name: String): OutputDir = PlainDir(File(directory, name))
     override fun exists(name: String): Boolean = File(directory, name).exists()
     override fun openOutput(name: String): OutputStream = File(directory, name).outputStream()
+    override fun openInput(name: String): InputStream = File(directory, name).inputStream()
     override fun rename(from: String, to: String) {
         if (!File(directory, from).renameTo(File(directory, to))) throw StorageException("Impossible de renommer $from")
     }

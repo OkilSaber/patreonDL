@@ -11,8 +11,13 @@ class RoomLedger(private val dao: AppDao) : DownloadLedger {
 
     override suspend fun savedFile(itemId: String, key: String) = dao.savedPath(itemId, key)
 
-    override suspend fun saveFile(itemId: String, key: String, path: String) =
-        dao.saveFile(SavedFileEntity(itemId, key, path))
+    override suspend fun saveFile(itemId: String, key: String, path: String, folder: String) =
+        dao.saveFile(SavedFileEntity(itemId, key, path, folder))
+
+    override suspend fun isExtracted(itemId: String, key: String) = dao.isExtracted(itemId, key)
+
+    override suspend fun saveArchive(itemId: String, key: String, paths: List<String>) =
+        dao.addArchiveEntries(paths.mapIndexed { index, path -> ArchiveEntryEntity(itemId, key, path, index) })
 
     override suspend fun cursor(campaignId: String) = dao.queueEntry(campaignId)?.nextUrl
 

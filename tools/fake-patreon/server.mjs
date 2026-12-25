@@ -4,6 +4,7 @@
 import { createServer } from 'node:http';
 import { readFileSync, existsSync } from 'node:fs';
 import { join, normalize } from 'node:path';
+import { createHash } from 'node:crypto';
 import { deflateSync, crc32 } from 'node:zlib';
 
 // PNG plein d'une couleur dérivée du chemin, pour distinguer les médias à l'œil.
@@ -22,6 +23,29 @@ function colorPng(path, size) {
   const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(size * 3).map((_, i) => rgb[i % 3])]);
   const raw = Buffer.concat(Array.from({ length: size }, () => row));
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+// ZIP sans compression ; les noms sont donnés en octets pour simuler un encodage japonais.
+function zip(entries) {
+  const parts = [], central = [];
+  let offset = 0;
+  for (const [name, data] of entries) {
+    const head = Buffer.alloc(30);
+    head.writeUInt32LE(0x04034b50, 0); head.writeUInt16LE(20, 4);
+    head.writeUInt32LE(crc32(data), 14); head.writeUInt32LE(data.length, 18); head.writeUInt32LE(data.length, 22);
+    head.writeUInt16LE(name.length, 26);
+    const dir = Buffer.alloc(46);
+    dir.writeUInt32LE(0x02014b50, 0); dir.writeUInt16LE(20, 4); dir.writeUInt16LE(20, 6);
+    dir.writeUInt32LE(crc32(data), 16); dir.writeUInt32LE(data.length, 20); dir.writeUInt32LE(data.length, 24);
+    dir.writeUInt16LE(name.length, 28); dir.writeUInt32LE(offset, 42);
+    parts.push(head, name, data); central.push(dir, name);
+    offset += 30 + name.length + data.length;
+  }
+  const directory = Buffer.concat(central);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(directory.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, directory, end]);
 }
 
 const MEDIA = process.argv[2] ?? '';
@@ -69,6 +93,10 @@ function postsFor(campaign) {
     if (campaign.id === 'c3' && i === 0) {
       rel.attachments_media.data.push({ id: `${id}v`, type: 'media' });
       included.push(media(`${id}v`, `${BASE}/video/sample.mp4`, '216a2ff0576526343abef34c7d1e12c5.mp4'));
+    }
+    if (campaign.id === 'c3' && i === 1) {
+      rel.attachments_media.data.push({ id: `${id}z`, type: 'media' });
+      included.push(media(`${id}z`, `${BASE}/cdn/${id}/pack.zip`, 'pack illustrations.zip', { mimetype: 'application/zip' }));
     }
     if (campaign.id === 'c2' && i === 0) {
       attrs.post_file = { url: `${BASE}/video/sample.mp4`, name: 'direct.mp4', media_id: 903 };
@@ -128,6 +156,7 @@ createServer((req, res) => {
     if (!hasSession) return json(res, {}, 401);
     const campaign = campaigns.find((c) => c.id === url.searchParams.get('filter[campaign_id]'));
     const all = postsFor(campaign);
+    if (url.searchParams.get('sort') === 'published_at') all.reverse();
     const offset = Number(url.searchParams.get('page[cursor]') ?? 0);
     const slice = all.slice(offset, offset + 20);
     const next = offset + 20 < all.length ? url.pathname + '?' + (() => {
@@ -164,9 +193,27 @@ createServer((req, res) => {
     const file = normalize(path.slice(5)).replace(/^(\.\.[/\\])+/, '');
     return sendFile(res, join(MEDIA, 'hls', file), file.endsWith('.m3u8') ? 'application/x-mpegURL' : 'video/mp2t');
   }
+  if (path === '/repos/OkilSaber/patreonDL/releases/latest') {
+    // Fausse release : update.apk dans le dossier des médias, annoncée en 9.9.9.
+    const apk = join(MEDIA, 'update.apk');
+    if (!existsSync(apk)) return json(res, {}, 404);
+    const data = readFileSync(apk);
+    return json(res, {
+      tag_name: 'v9.9.9',
+      assets: [{ name: 'PatreonDL-9.9.9.apk', size: data.length, digest: `sha256:${createHash('sha256').update(data).digest('hex')}`, browser_download_url: `${BASE}/update.apk` }],
+    });
+  }
+  if (path === '/update.apk') return sendFile(res, join(MEDIA, 'update.apk'), 'application/vnd.android.package-archive');
   if (path === '/video/sample.mp4') return sendFile(res, join(MEDIA, 'sample.mp4'), 'video/mp4');
   if (path.startsWith('/cdn/')) {
     setTimeout(() => {
+      if (path.endsWith('/pack.zip')) {
+        const dir = Buffer.from([0x89, 0xe6, 0x91, 0x9c, 0x2f, 0x8a, 0x47]); // « 画像/絵 » en Shift-JIS
+        const entries = Array.from({ length: 11 }, (_, n) => [Buffer.concat([dir, Buffer.from(`${n + 1}.png`)]), colorPng(`zip${n * 7919}`, 400)]);
+        if (existsSync(join(MEDIA, 'sample.mp4'))) entries.push([Buffer.from('film.mp4'), readFileSync(join(MEDIA, 'sample.mp4'))]);
+        res.writeHead(200, { 'Content-Type': 'application/zip' });
+        return res.end(zip(entries));
+      }
       if (path.endsWith('.mp3') && MEDIA) return sendFile(res, join(MEDIA, 'sample.mp3'), 'audio/mpeg');
       res.writeHead(200, { 'Content-Type': path.endsWith('.png') ? 'image/png' : 'application/octet-stream' });
       res.end(path.endsWith('.png') ? colorPng(path, path.includes('thumb') ? 120 : 600) : `contenu de ${path}\n`);

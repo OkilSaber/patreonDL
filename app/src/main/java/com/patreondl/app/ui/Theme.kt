@@ -63,6 +63,7 @@ fun DockTheme(content: @Composable () -> Unit) {
             background = DarkPaper, onBackground = Paper,
             surface = DarkPaper, onSurface = Paper,
             surfaceVariant = Ink, onSurfaceVariant = MutedOnInk,
+            surfaceContainer = Ink, surfaceContainerHigh = Ink, surfaceContainerHighest = LineOnInk,
             error = DangerOnDark, outline = LineOnInk,
         )
     } else {
@@ -71,6 +72,7 @@ fun DockTheme(content: @Composable () -> Unit) {
             background = Paper, onBackground = Ink,
             surface = Paper, onSurface = Ink,
             surfaceVariant = Color.White, onSurfaceVariant = Muted,
+            surfaceContainer = Color.White, surfaceContainerHigh = Color.White, surfaceContainerHighest = Color(0xFFD7DAE5),
             error = Danger, outline = Ink,
         )
     }

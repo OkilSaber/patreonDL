@@ -11,6 +11,12 @@ object PatreonParser {
     private val IMAGE_EXT = setOf("jpg", "jpeg", "png", "gif", "webp", "avif", "bmp")
     private val VIDEO_EXT = setOf("mp4", "mov", "webm", "mkv", "m4v", "avi")
     private val HASH = Regex("^[0-9a-f]{32}$")
+    private val ZIP_MIME = setOf("application/zip", "application/x-zip-compressed", "application/x-zip")
+    private val LINKED_FILE = Regex(
+        "<a\\b[^>]*?\\bhref=\"(https?://(?:www\\.)?patreon\\.com/file\\?[^\"]+)\"[^>]*>(.*?)</a>",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    private val TAG = Regex("<[^>]+>")
     private val INLINE_IMAGE = Regex("<img\\b[^>]*?\\bsrc=\"([^\"]+)\"[^>]*>", RegexOption.IGNORE_CASE)
 
     fun creators(document: JsonApiDocument): List<Creator> {
@@ -64,6 +70,7 @@ object PatreonParser {
             INLINE_IMAGE.findAll(html).forEach { match ->
                 add(asset(Tiptap.unescape(match.groupValues[1]), null, AssetKind.IMAGE))
             }
+            LINKED_FILE.findAll(html).forEach { match -> add(linkedFile(match)) }
         }
         return PatreonPost(
             id = id,
@@ -102,6 +109,16 @@ object PatreonParser {
         )
     }
 
+    /** Fichier joint à un post sous forme de lien dans son texte : `patreon.com/file?h=<post>&m=<média>`. */
+    private fun linkedFile(match: MatchResult): RemoteAsset {
+        val url = Tiptap.unescape(match.groupValues[1])
+        val query = url.substringAfter('?').split('&').associate { it.substringBefore('=') to it.substringAfter('=', "") }
+        val key = query["m"]?.let { "media:$it" } ?: ("url:file:" + query["h"] + ":" + query["i"])
+        val label = Tiptap.unescape(match.groupValues[2].replace(TAG, "")).trim()
+        val name = label.takeIf { text -> extension(text)?.let { it.length in 2..4 && it.all(Char::isLetterOrDigit) } == true }
+        return asset(url, name, attachmentKind(url, name, null), key)
+    }
+
     private fun orderedImages(resource: JsonObject, document: JsonApiDocument): List<JsonObject> {
         val images = document.related(resource, "images")
         val order = (resource.attributes.obj("post_metadata")?.get("image_order") as? JsonArray)
@@ -132,17 +149,9 @@ object PatreonParser {
     private fun postFile(file: JsonObject, document: JsonApiDocument): RemoteAsset? {
         val url = file.str("download_url") ?: file.str("url") ?: return null
         val name = file.str("name")
-        val extension = extension(name) ?: extension(pathOf(url))
-        val kind = when {
-            isHls(url) -> AssetKind.VIDEO_HLS
-            extension in AUDIO_EXT -> AssetKind.AUDIO
-            extension in IMAGE_EXT -> AssetKind.IMAGE
-            extension in VIDEO_EXT -> AssetKind.VIDEO_FILE
-            else -> AssetKind.ATTACHMENT
-        }
         val mediaId = file.str("media_id")
         val thumbnail = mediaId?.let { document.resource("media", it) }?.let(::videoThumbnail)
-        return asset(url, name, kind, mediaId?.let { "media:$it" }, thumbnail)
+        return asset(url, name, attachmentKind(url, name, null), mediaId?.let { "media:$it" }, thumbnail)
     }
 
     private fun videoThumbnail(media: JsonObject): String? =
@@ -154,7 +163,9 @@ object PatreonParser {
             ?: attrs.obj("image")?.let { it.str("large_url") ?: it.str("url") }
             ?: return assets
         return assets.map { asset ->
-            if (asset.thumbnailUrl == null && asset.kind != AssetKind.IMAGE && asset.kind != AssetKind.ATTACHMENT) {
+            if (asset.thumbnailUrl == null && asset.kind != AssetKind.IMAGE && asset.kind != AssetKind.ATTACHMENT &&
+                asset.kind != AssetKind.ARCHIVE
+            ) {
                 asset.copy(thumbnailUrl = poster)
             } else {
                 asset
@@ -170,9 +181,13 @@ object PatreonParser {
             mime?.startsWith("video/") == true || extension in VIDEO_EXT -> AssetKind.VIDEO_FILE
             mime?.startsWith("audio/") == true || extension in AUDIO_EXT -> AssetKind.AUDIO
             mime?.startsWith("image/") == true || extension in IMAGE_EXT -> AssetKind.IMAGE
+            mime in ZIP_MIME || extension == "zip" -> AssetKind.ARCHIVE
             else -> AssetKind.ATTACHMENT
         }
     }
+
+    /** Type d'un fichier extrait d'une archive, d'après son seul nom. */
+    fun kindOf(name: String): AssetKind = attachmentKind("", name, null)
 
     private fun videoKind(url: String) = if (isHls(url)) AssetKind.VIDEO_HLS else AssetKind.VIDEO_FILE
 

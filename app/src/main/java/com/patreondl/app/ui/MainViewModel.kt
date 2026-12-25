@@ -7,19 +7,25 @@ import android.webkit.CookieManager
 import android.webkit.WebStorage
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import coil3.SingletonImageLoader
 import com.patreondl.app.api.SessionExpiredException
 import com.patreondl.app.auth.SessionState
 import com.patreondl.app.data.CreatorEntity
 import com.patreondl.app.data.QueueEntity
 import com.patreondl.app.data.QueueStatus
+import com.patreondl.app.data.Settings
 import com.patreondl.app.download.SelectedMedia
 import com.patreondl.app.graph
+import com.patreondl.app.update.Release
+import com.patreondl.app.update.UpdateState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
 import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
@@ -44,6 +50,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val session: StateFlow<SessionState> = graph.session.state
     val folder: StateFlow<String?> = graph.session.folder
     val baseUrl: String = graph.baseUrl
+    val settings: StateFlow<Settings> = graph.settings.state
+    val update: StateFlow<UpdateState> = graph.updater.state
+
+    private val _cacheBytes = MutableStateFlow<Long?>(null)
+    val cacheBytes: StateFlow<Long?> = _cacheBytes
 
     private val _refresh = MutableStateFlow(RefreshState.IDLE)
     val refreshState: StateFlow<RefreshState> = _refresh
@@ -133,6 +144,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun pauseAll() = viewModelScope.launch { queue.pauseAll() }
     fun resumeAll() = viewModelScope.launch { queue.resumeAll() }
     fun clearFinished() = viewModelScope.launch { queue.clearFinished() }
+
+    fun changeSettings(change: (Settings) -> Settings) {
+        viewModelScope.launch { graph.settings.update(change) }
+    }
+
+    fun checkUpdatesAutomatically() = graph.updater.checkAutomatically()
+    fun checkUpdates() = graph.updater.check()
+    fun downloadUpdate(release: Release) = graph.updater.download(release)
+    fun installUpdate(file: File) = graph.updater.install(file)
+
+    fun measureCache() {
+        viewModelScope.launch(Dispatchers.IO) { _cacheBytes.value = cacheSize() }
+    }
+
+    /** Ne touche qu'aux aperçus : ni les téléchargements, ni une conversion vidéo en cours. */
+    fun clearCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val images = SingletonImageLoader.get(getApplication())
+            graph.thumbnails.clear()
+            images.diskCache?.clear()
+            images.memoryCache?.clear()
+            _cacheBytes.value = cacheSize()
+        }
+    }
+
+    private fun cacheSize(): Long =
+        graph.thumbnails.size() + (SingletonImageLoader.get(getApplication()).diskCache?.size ?: 0L)
 
     fun logout() {
         viewModelScope.launch {

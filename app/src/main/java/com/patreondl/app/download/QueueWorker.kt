@@ -61,6 +61,7 @@ class QueueWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                             root = SafDir.open(applicationContext, Uri.parse(folder)),
                             hls = graph.hls,
                             tempDir = applicationContext.cacheDir,
+                            keepArchives = graph.settings.state.value.keepArchives,
                         )
                         if (entry.selectionOf != null) {
                             runSelection(downloader, entry)

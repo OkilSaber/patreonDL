@@ -26,21 +26,27 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +60,7 @@ import coil3.compose.AsyncImage
 import com.patreondl.app.api.AssetKind
 import com.patreondl.app.data.CreatorEntity
 import com.patreondl.app.data.QueueEntity
+import com.patreondl.app.data.SortOrder
 
 @Composable
 fun GalleryScreen(
@@ -70,11 +77,13 @@ fun GalleryScreen(
     onDownloadSelection: () -> Unit,
     onDownloadAll: () -> Unit,
     onOpenQueue: () -> Unit,
+    onSort: (SortOrder) -> Unit,
+    onDismissNotice: () -> Unit,
 ) {
     val nearEnd by remember {
         derivedStateOf {
             val last = grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            last >= grid.layoutInfo.totalItemsCount - 12
+            last >= grid.layoutInfo.totalItemsCount - 45
         }
     }
     LaunchedEffect(grid, ui.items.size) {
@@ -82,7 +91,8 @@ fun GalleryScreen(
     }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        GalleryHeader(creator.name, ui, onBack, onSelectAll, onClearSelection, onDownloadAll)
+        GalleryHeader(creator.name, ui, onBack, onSelectAll, onClearSelection, onDownloadAll, onSort)
+        ui.notice?.let { Notice(it, "Fermer", onDismissNotice) }
         LazyVerticalGrid(
             state = grid,
             columns = GridCells.Adaptive(minSize = 112.dp),
@@ -93,6 +103,7 @@ fun GalleryScreen(
                 Thumbnail(
                     item = item,
                     selected = item.id in ui.selected,
+                    extracting = item.id == ui.extracting,
                     onClick = { if (ui.selecting) onToggle(item) else onOpen(index) },
                     onLongClick = { onToggle(item) },
                 )
@@ -115,7 +126,7 @@ fun GalleryScreen(
     }
 }
 
-private fun mediaWord(count: Int) = if (count > 1) "médias" else "média"
+fun mediaWord(count: Int) = if (count > 1) "médias" else "média"
 
 @Composable
 private fun GalleryHeader(
@@ -125,8 +136,9 @@ private fun GalleryHeader(
     onSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
     onDownloadAll: () -> Unit,
+    onSort: (SortOrder) -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth().background(Cobalt).statusBarsPadding().padding(bottom = 12.dp)) {
+    Column(Modifier.fillMaxWidth().background(Cobalt).statusBarsPadding().padding(bottom = 4.dp)) {
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = if (ui.selecting) onClearSelection else onBack) {
                 if (ui.selecting) {
@@ -136,7 +148,7 @@ private fun GalleryHeader(
                 }
             }
             Spacer(Modifier.weight(1f))
-            OutlinedButton(
+            if (ui.folder == null) OutlinedButton(
                 onClick = if (ui.selecting) onSelectAll else onDownloadAll,
                 shape = Square,
                 border = BorderStroke(1.dp, Color.White),
@@ -150,25 +162,55 @@ private fun GalleryHeader(
             }
         }
         Text(
-            if (ui.selecting) "${ui.selected.size} ${if (ui.selected.size > 1) "sélectionnés" else "sélectionné"}" else name,
+            if (ui.selecting) "${ui.selected.size} ${if (ui.selected.size > 1) "sélectionnés" else "sélectionné"}" else ui.folder?.name ?: name,
             style = MaterialTheme.typography.headlineSmall,
             color = Color.White,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 16.dp),
         )
-        Text(
-            if (ui.selecting) "Touche d'autres médias pour les ajouter." else "Appui long pour sélectionner plusieurs médias.",
-            style = MaterialTheme.typography.bodySmall,
-            color = Color.White,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp),
-        )
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                when {
+                    ui.folder != null -> "${ui.items.size} ${if (ui.items.size > 1) "fichiers" else "fichier"} · $name"
+                    ui.selecting -> "Touche d'autres médias pour les ajouter."
+                    else -> "Appui long pour sélectionner."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White,
+                modifier = Modifier.weight(1f).padding(vertical = 4.dp),
+            )
+            if (ui.folder == null && !ui.selecting) SortMenu(ui.sort, onSort)
+        }
+    }
+}
+
+@Composable
+private fun SortMenu(sort: SortOrder, onSort: (SortOrder) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+            Text(sort.label, style = MaterialTheme.typography.labelLarge, color = Color.White)
+            Icon(Icons.Filled.ArrowDropDown, "Changer le tri", tint = Color.White)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            SortOrder.entries.forEach { choice ->
+                DropdownMenuItem(
+                    text = { Text(choice.label, style = MaterialTheme.typography.bodyMedium) },
+                    trailingIcon = { if (choice == sort) Icon(Icons.Filled.Check, "Tri actuel") },
+                    onClick = {
+                        open = false
+                        onSort(choice)
+                    },
+                )
+            }
+        }
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Thumbnail(item: GalleryItem, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun Thumbnail(item: GalleryItem, selected: Boolean, extracting: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     val asset = item.media.asset
     val line = LocalDockColors.current.line
     Box(
@@ -176,17 +218,21 @@ private fun Thumbnail(item: GalleryItem, selected: Boolean, onClick: () -> Unit,
             .then(if (selected) Modifier.border(3.dp, Cobalt) else Modifier)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
     ) {
-        val thumbnail = asset.thumbnailUrl ?: asset.url.takeIf { asset.kind == AssetKind.IMAGE }
-        if (thumbnail != null) {
+        val thumbnail = item.thumb
+        var failed by remember(thumbnail) { mutableStateOf(false) }
+        if (item.isArchive) {
+            ArchiveTile(item, extracting)
+        } else if (thumbnail != null && !failed) {
             AsyncImage(
                 model = thumbnail,
-                contentDescription = asset.name ?: item.media.postTitle,
+                contentDescription = item.name ?: item.media.postTitle,
                 contentScale = ContentScale.Crop,
+                onError = { failed = true },
                 modifier = Modifier.fillMaxSize().padding(if (selected) 3.dp else 0.dp),
             )
         } else {
             Text(
-                asset.name ?: "Fichier",
+                item.name ?: "Fichier",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onBackground,
                 textAlign = TextAlign.Center,
@@ -206,6 +252,46 @@ private fun Thumbnail(item: GalleryItem, selected: Boolean, onClick: () -> Unit,
             }
             item.saved -> Badge(Modifier.align(Alignment.TopEnd).padding(6.dp), Ink) {
                 Icon(Icons.Filled.Check, "Déjà téléchargé", tint = Color.White, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArchiveTile(item: GalleryItem, extracting: Boolean) {
+    // La première vignette disponible sert de couverture au dossier.
+    val cover = item.contents?.firstNotNullOfOrNull { it.thumb }
+    Box(Modifier.fillMaxSize()) {
+        if (cover != null) {
+            AsyncImage(cover, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        } else if (extracting) {
+            CircularProgressIndicator(
+                Modifier.align(Alignment.Center).size(24.dp),
+                color = MaterialTheme.colorScheme.onBackground,
+                strokeWidth = 2.dp,
+            )
+        } else {
+            Text(
+                "ZIP",
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        }
+        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Ink).padding(horizontal = 8.dp, vertical = 4.dp)) {
+            Text(
+                item.name ?: "Archive",
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            item.contents?.let {
+                Text(
+                    "${it.size} ${if (it.size > 1) "fichiers" else "fichier"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MutedOnInk,
+                )
             }
         }
     }
